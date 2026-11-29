@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&soc {
+	vdec: video-codec@16020000 {
+		compatible = "mediatek,mt6785-vcodec-dec";
+		reg = <0 0x16020000 0 0x400>,
+		      <0 0x16025000 0 0x1000>;
+		reg-names = "vld", "misc";
+		interrupts = <GIC_SPI 329 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&vdecsys CLK_VDEC_MAIN>;
+		clock-names = "vdec";
+		power-domains = <&spm MT6785_POWER_DOMAIN_VDEC>;
+		mediatek,vdecsys = <&vdecsys>;
+		iommus = <&iommu M4U_PORT_VDEC_MC_EXT>,
+			 <&iommu M4U_PORT_VDEC_UFO_EXT>,
+			 <&iommu M4U_PORT_VDEC_PP_EXT>,
+			 <&iommu M4U_PORT_VDEC_PRED_RD_EXT>,
+			 <&iommu M4U_PORT_VDEC_PRED_WR_EXT>,
+			 <&iommu M4U_PORT_VDEC_PPWRAP_EXT>,
+			 <&iommu M4U_PORT_VDEC_TILE_EXT>,
+			 <&iommu M4U_PORT_VDEC_VLD_EXT>,
+			 <&iommu M4U_PORT_VDEC_VLD2_EXT>,
+			 <&iommu M4U_PORT_VDEC_AVC_MV_EXT>,
+			 <&iommu M4U_PORT_VDEC_UFO_ENC_EXT>,
+			 <&iommu M4U_PORT_VDEC_RG_CTRL_DMA_EXT>;
+
+		/* Enable once the MT6785 VCU and decoder drivers are ready. */
+		status = "disabled";
+	};
+};

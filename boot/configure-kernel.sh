@@ -4,8 +4,11 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 bash "$script_dir/apply-kernel-audio.sh"
 bash "$script_dir/apply-kernel-connectivity.sh"
-# Start the panel at its existing supported maximum instead of 800.
 dts=arch/arm64/boot/dts/mediatek/mt6785-xiaomi-begonia.dts
+if ! grep -qxF '#include "mt6785-begonia-vdec.dtsi"' "$dts"; then
+    printf '\n#include "mt6785-begonia-vdec.dtsi"\n' >> "$dts"
+fi
+# Start the panel at its existing supported maximum instead of 800.
 sed -i 's/default-brightness = <800>;/default-brightness = <1879>;/' "$dts"
 grep -q 'default-brightness = <1879>;' "$dts"
 grep -q 'max-brightness = <1879>;' "$dts"
@@ -25,6 +28,7 @@ scripts/config --enable MEMCG_V1 --enable CPUSETS_V1 \
     --module INPUT_REGULATOR_HAPTIC \
     --module MEDIATEK_MT6360_ADC --module LEDS_MT6360 \
     --module MTK_ADSP_MBOX --module MTK_SCP \
+    --module VIDEO_MEDIATEK_VCODEC \
     --enable USB_USBNET --module USB_RTL8152 --module USB_NET_AX88179_178A \
     --module USB_NET_SMSC95XX --module USB_SERIAL_OPTION \
     --module FUSE_FS \
@@ -50,6 +54,7 @@ for driver in BT BT_RFCOMM BT_BEGONIA_STP; do
 done
 grep -Fx 'CONFIG_BT_LE=y' .config
 grep -Fx 'CONFIG_FUSE_FS=m' .config
+grep -Fx 'CONFIG_VIDEO_MEDIATEK_VCODEC=m' .config
 # Keep servicing a boot-enabled watchdog while waiting for Power to start Arch.
 grep -Fx 'CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y' .config
 grep -Fx 'CONFIG_WATCHDOG_OPEN_TIMEOUT=0' .config

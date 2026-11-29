@@ -178,9 +178,11 @@ struct vcu_submit {
 #define VCU_DECODER_INIT	0xa000
 #define VCU_DECODER_START	0xa001
 #define VCU_DECODER_DEINIT	0xa003
+#define VCU_DECODER_RESET	0xa004
 #define VCU_DECODER_INIT_REPLY	0xb000
 #define VCU_DECODER_START_REPLY	0xb001
 #define VCU_DECODER_DEINIT_REPLY	0xb003
+#define VCU_DECODER_RESET_REPLY	0xb004
 #define VCU_WAIT_DECODER	0xc000
 #define VCU_LOCK_DECODER	0xc003
 #define VCU_UNLOCK_DECODER	0xc004
@@ -453,6 +455,48 @@ static int vcu_consume_frame_list(struct vcu_frame_list *list, u64 *mask, u8 *or
 	return 0;
 }
 
+static struct vcu_vsi *vcu_decoder_shared(struct vcu_session *session, u32 address)
+{
+	size_t offset = address - session->committed_base;
+
+	if (!address || !IS_ALIGNED(offset, 8) || offset >= session->committed_size ||
+	    sizeof(struct vcu_vsi) > session->committed_size - offset)
+		return NULL;
+	return session->shared + offset;
+}
+
+static int vcu_decoder_frames(struct vcu_vsi *vsi, struct begonia_h264_frames *frames)
+{
+	int ret;
+
+	ret = vcu_consume_frame_list(&vsi->display, NULL, frames->display, &frames->display_count);
+	if (ret)
+		return ret;
+	return vcu_consume_frame_list(&vsi->release, &frames->release, NULL, NULL);
+}
+
+int begonia_h264_drain(struct vcu_session *session, struct begonia_h264_frames *frames)
+{
+	struct vcu_decoder_command reset = { .command = VCU_DECODER_RESET };
+	struct vcu_vsi *vsi;
+	int ret = -EPROTO;
+
+	mutex_lock(&vcu_decoder_lock);
+	mutex_lock(&vcu_lock);
+	reset.address = session->decoder_address;
+	vsi = vcu_decoder_shared(session, reset.address);
+	mutex_unlock(&vcu_lock);
+	if (vsi) {
+		ret = vcu_decoder_exchange(session, VCU_DECODER_H264, &reset, sizeof(reset),
+					   VCU_DECODER_RESET_REPLY);
+		if (!ret)
+			ret = vcu_decoder_frames(vsi, frames);
+	}
+	mutex_unlock(&vcu_decoder_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(begonia_h264_drain);
+
 int begonia_h264_submit(struct vcu_session *session,
 			const struct begonia_h264_buffer *input, u32 bytes,
 			const struct begonia_h264_buffer *capture, u32 y_size,
@@ -472,7 +516,6 @@ int begonia_h264_submit(struct vcu_session *session,
 		.timestamp = timestamp,
 	};
 	struct vcu_vsi *vsi;
-	size_t offset;
 	u32 changed;
 	int ret;
 
@@ -489,14 +532,12 @@ int begonia_h264_submit(struct vcu_session *session,
 	mutex_lock(&vcu_decoder_lock);
 	mutex_lock(&vcu_lock);
 	start.address = session->decoder_address;
-	offset = start.address - session->committed_base;
-	if (!start.address || !IS_ALIGNED(offset, 8) || offset >= session->committed_size ||
-	    sizeof(*vsi) > session->committed_size - offset) {
+	vsi = vcu_decoder_shared(session, start.address);
+	if (!vsi) {
 		mutex_unlock(&vcu_lock);
 		ret = -EPROTO;
 		goto unlock;
 	}
-	vsi = session->shared + offset;
 	submit.vsi = vsi;
 	session->submit = &submit;
 	mutex_unlock(&vcu_lock);
@@ -513,7 +554,7 @@ int begonia_h264_submit(struct vcu_session *session,
 		ret = -ENODATA;
 		goto unlock;
 	}
-	if ((changed & VCU_UNSUPPORTED) || (capture && (changed & VCU_RES_CHANGE))) {
+	if (changed & VCU_UNSUPPORTED) {
 		ret = -EPIPE;
 		goto unlock;
 	}
@@ -529,15 +570,14 @@ int begonia_h264_submit(struct vcu_session *session,
 	picture->planes[1] = READ_ONCE(vsi->picture.sizes[1]);
 	picture->fourcc = READ_ONCE(vsi->picture.fourcc);
 	picture->dpb = READ_ONCE(vsi->decode.dpb);
-	ret = vcu_consume_frame_list(&vsi->display, NULL, frames->display,
-				     &frames->display_count);
-	if (!ret)
-		ret = vcu_consume_frame_list(&vsi->release, &frames->release, NULL, NULL);
+	ret = vcu_decoder_frames(vsi, frames);
 
 	/* Input bookkeeping is consumed synchronously by this backend. */
 	WRITE_ONCE(vsi->bs_read, READ_ONCE(vsi->bs_write));
 	WRITE_ONCE(vsi->bs_count, 0);
-	if (!ret && (changed & VCU_NEED_CAPTURE))
+	if (!ret && capture && (changed & VCU_RES_CHANGE))
+		ret = -EAGAIN;
+	else if (!ret && (changed & VCU_NEED_CAPTURE))
 		ret = -ENOBUFS;
 unlock:
 	mutex_unlock(&vcu_decoder_lock);

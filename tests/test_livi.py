@@ -117,6 +117,12 @@ class LiviInstallTests(unittest.TestCase):
                        "avahi-daemon.service", "livi-kiosk.service"], calls)
         self.assertIn(["systemctl", "enable", "livi-charge-led.service"], calls)
         self.assertIn(["systemctl", "enable", "begonia-power-button.service"], calls)
+        self.assertIn(["systemctl", "enable", "begonia-vpud.service"], calls)
+        vpu_service = (self.root / "etc/systemd/system/begonia-vpud.service").read_text()
+        self.assertIn("Before=livi-kiosk.service", vpu_service)
+        self.assertIn("WantedBy=livi-kiosk.service", vpu_service)
+        self.assertEqual((self.root / "usr/local/lib/livi/begonia-vpud.sh").read_bytes(),
+                         (REPO / "rootfs/livi/begonia-vpud.sh").read_bytes())
         self.assertEqual((self.root / "usr/local/lib/livi/begonia-power-button.py").read_bytes(),
                          (REPO / "rootfs/livi/begonia-power-button.py").read_bytes())
         policy = (self.root / "etc/systemd/logind.conf.d/90-begonia-power-button.conf").read_text()

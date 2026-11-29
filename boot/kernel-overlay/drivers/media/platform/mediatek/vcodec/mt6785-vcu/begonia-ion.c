@@ -304,11 +304,27 @@ int begonia_h264_write(const struct begonia_h264_buffer *input, const void *src,
 }
 EXPORT_SYMBOL_GPL(begonia_h264_write);
 
-int begonia_h264_read(const struct begonia_h264_buffer *capture, void *y, size_t y_size,
-		       void *c, size_t c_size)
+static void begonia_untile_plane(void *dst, const u8 *src, unsigned int stride,
+				unsigned int height, unsigned int tile_height)
+{
+	unsigned int row, col, y;
+
+	for (row = 0; row < height; row += tile_height) {
+		for (col = 0; col < stride; col += 16) {
+			for (y = 0; y < min(tile_height, height - row); y++)
+				memcpy(dst + (row + y) * stride + col, src + y * 16, 16);
+			src += tile_height * 16;
+		}
+	}
+}
+
+int begonia_h264_read(const struct begonia_h264_buffer *capture,
+		     const struct begonia_h264_picture *picture, void *y, void *c, bool tiled)
 {
 	struct ion_buffer *buffer = capture->dmabuf->priv;
 	struct device *dev = buffer->ion->vdec;
+	size_t y_size = picture->planes[0];
+	size_t c_size = picture->planes[1];
 	void *va;
 
 	if (y_size > buffer->size || c_size > buffer->size - y_size)
@@ -317,8 +333,13 @@ int begonia_h264_read(const struct begonia_h264_buffer *capture, void *y, size_t
 	va = dma_vmap_noncontiguous(dev, buffer->size, buffer->sgt);
 	if (!va)
 		return -ENOMEM;
-	memcpy(y, va, y_size);
-	memcpy(c, va + y_size, c_size);
+	if (tiled) {
+		memcpy(y, va, y_size);
+		memcpy(c, va + y_size, c_size);
+	} else {
+		begonia_untile_plane(y, va, picture->stride, picture->height, 32);
+		begonia_untile_plane(c, va + y_size, picture->stride, picture->height / 2, 16);
+	}
 	dma_vunmap_noncontiguous(dev, va);
 	return 0;
 }

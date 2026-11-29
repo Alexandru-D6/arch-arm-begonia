@@ -52,6 +52,8 @@ install -Dm644 "$script_dir/livi/begonia-power-button.py" "$root/usr/local/lib/l
 install -Dm644 "$script_dir/livi/begonia-power-button.service" "$root/etc/systemd/system/begonia-power-button.service"
 install -Dm644 "$script_dir/livi/90-begonia-power-button.conf" "$root/etc/systemd/logind.conf.d/90-begonia-power-button.conf"
 install -Dm755 "$script_dir/livi/livi-bluetooth-ready.sh" "$root/usr/local/lib/livi/livi-bluetooth-ready.sh"
+install -Dm644 "$script_dir/livi/begonia-vpud.sh" "$root/usr/local/lib/livi/begonia-vpud.sh"
+install -Dm644 "$script_dir/livi/begonia-vpud.service" "$root/etc/systemd/system/begonia-vpud.service"
 install -Dm644 "$script_dir/livi/livi-kiosk.pam" "$root/etc/pam.d/livi-kiosk"
 # LIVI creates the AP unit when wireless is enabled. Keep board-specific
 # ordering and station isolation outside that upstream-managed unit.
@@ -106,6 +108,7 @@ chroot "$root" systemctl --global enable pipewire.socket pipewire-pulse.socket w
 chroot "$root" systemctl enable seatd.service bluetooth.service avahi-daemon.service livi-kiosk.service
 chroot "$root" systemctl enable livi-charge-led.service
 chroot "$root" systemctl enable begonia-power-button.service
+chroot "$root" systemctl enable begonia-vpud.service
 chroot "$root" systemctl mask getty@tty1.service
 chroot "$root" systemctl set-default multi-user.target
 

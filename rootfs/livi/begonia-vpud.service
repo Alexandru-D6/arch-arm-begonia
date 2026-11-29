@@ -1,0 +1,16 @@
+[Unit]
+Description=Xiaomi begonia hardware video decoder
+Before=livi-kiosk.service
+ConditionPathExists=/sys/firmware/devicetree/base/soc/video-codec@16020000
+ConditionPathExists=/dev/disk/by-partlabel/system
+ConditionPathExists=/dev/disk/by-partlabel/vendor
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/bin/bash /usr/local/lib/livi/begonia-vpud.sh --serve
+TimeoutStartSec=18s
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=livi-kiosk.service

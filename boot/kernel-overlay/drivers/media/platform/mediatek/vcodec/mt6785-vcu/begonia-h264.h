@@ -33,6 +33,7 @@ struct begonia_h264_frames {
 
 struct vcu_session *begonia_h264_open(void);
 int begonia_h264_close(struct vcu_session *session);
+int begonia_h264_drain(struct vcu_session *session, struct begonia_h264_frames *frames);
 int begonia_h264_submit(struct vcu_session *session,
 			const struct begonia_h264_buffer *input, u32 bytes,
 			const struct begonia_h264_buffer *capture, u32 y_size,
@@ -41,7 +42,7 @@ int begonia_h264_submit(struct vcu_session *session,
 			struct begonia_h264_frames *frames);
 int begonia_h264_alloc(struct device *dev, size_t size, struct begonia_h264_buffer *buffer);
 int begonia_h264_write(const struct begonia_h264_buffer *buffer, const void *src, size_t bytes);
-int begonia_h264_read(const struct begonia_h264_buffer *buffer, void *y, size_t y_size,
-		       void *c, size_t c_size);
+int begonia_h264_read(const struct begonia_h264_buffer *buffer,
+		     const struct begonia_h264_picture *picture, void *y, void *c, bool tiled);
 
 #endif

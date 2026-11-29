@@ -11,7 +11,8 @@ Workflows 02 and 04 build the mainline MediaTek V4L2 modules and
 `begonia-vcu`, `begonia-ion` and `begonia-video` through
 `boot/configure-kernel.sh`. The MT6785 decoder node supplies the IOMMU
 ports for work and capture buffers. LIVI currently decodes projection
-video through GStreamer's software decoders.
+video through GStreamer's software decoders on the development handset's
+earlier boot image.
 
 ## VCU transport
 
@@ -129,9 +130,11 @@ mapping exists. The register mapping succeeded in the guest, and
 
 The handset returned `MM21` with two logical planes. The stock decoder writes
 the planes into a contiguous IOVA span. The driver synchronizes the encoded
-input for the device, acknowledges the VDEC completion, and copies the tiled
-planes to the two V4L2 CAPTURE buffers. Firmware references keep the DMA
-surfaces live until release or stream teardown.
+input for the device and acknowledges VDEC completion. CAPTURE defaults to
+linear NV12 with two exportable V4L2 planes, which the driver fills by
+untiling the hardware output on the CPU. Clients can also request tiled MM21.
+Firmware references keep the original DMA surfaces live until release or
+stream teardown.
 [Linux MM21 layout](https://docs.kernel.org/6.16/userspace-api/media/v4l/pixfmt-yuv-planar.html)
 
 On the Xiaomi, six consecutive runs through `/dev/videoN` each decoded all
@@ -163,8 +166,31 @@ bash scripts/test-livi-hw-decoder.sh "$livi_gstreamer_dir" h265 sample.265
 
 Use the AppImage's `resources/gstreamer/linux-arm64` directory and raw Annex B
 elementary streams. The test passes when a V4L2 pipeline returns decoded buffers.
-On the running Xiaomi, LIVI's bundle registered no V4L2 decoder factory for
-either codec. Its software decoders each produced all five test frames.
+
+The driver announces the size reported by `vpud` through
+`V4L2_EVENT_SOURCE_CHANGE`. A resolution change ends the old CAPTURE queue
+with `V4L2_BUF_FLAG_LAST`. `V4L2_DEC_CMD_STOP` drains pictures held in the
+firmware and signals end of stream.
+[V4L2 stateful decoder interface](https://docs.kernel.org/6.16/userspace-api/media/v4l/dev-decoder.html)
+
+On the Xiaomi, LIVI 10.5.0's bundled GStreamer 1.28.9 selected
+`v4l2h264dec` as the kiosk user. The 128×96 fixture, a 320×240 stream with
+B-frames, and a stream changing from 320×240 to 128×96 matched the I420
+references byte for byte and reached end of stream. The bundled
+`waylandsink` accepted all five 1280×720 frames directly as NV12 DMA-bufs on
+LIVI's running compositor. The allocator returned to zero live buffers
+while `vpud` was still running.
+
+The image installer enables `begonia-vpud.service` as a dependency of the
+LIVI kiosk. On a boot with the VDEC device tree node and the stock Android
+partitions present, the service starts `vpud` and registers the video
+device after the daemon reports H.264. Check both services before testing
+projection on the updated image.
+
+```bash
+systemctl status begonia-vpud.service livi-kiosk.service
+v4l2-ctl --list-devices
+```
 
 Use FFmpeg and libx264 on a host to generate the aligned five-frame H.264 clip
 and the software reference for the byte-for-byte check.
@@ -177,9 +203,9 @@ ffmpeg -f lavfi -i testsrc2=size=128x96:rate=5 -frames:v 5 \
 ffmpeg -i known.264 -pix_fmt yuv420p -f rawvideo known.i420
 ```
 
-Boot the updated DTB and load the V4L2 module built for that kernel.
-`modprobe` also loads its allocator and transport dependencies. Select the
-`begonia-vdec` device shown by `v4l2-ctl --list-devices`.
+For the isolated direct V4L2 check, stop `begonia-vpud.service` first. Use
+the updated DTB and modules built for that kernel. Select the `begonia-vdec`
+device shown by `v4l2-ctl --list-devices`.
 
 ```bash
 sudo modprobe begonia-video
@@ -190,9 +216,8 @@ cat /sys/class/misc/ion/buffer_stats
 
 The direct test queues one Annex B access unit per OUTPUT buffer, untiles the
 returned MM21 CAPTURE planes into I420, and compares each frame in display
-order. The current driver expects the caller to configure the capture
-dimensions before streaming. Midstream resolution changes and draining
-delayed pictures remain outside the verified bring-up path.
+order. It explicitly sets the capture dimensions and asks for MM21 to test
+the native tiled output path.
 
 The same reference can be passed as the fourth argument to
 `test-livi-hw-decoder.sh` to require the bundled GStreamer decoder's entire

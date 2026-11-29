@@ -166,7 +166,7 @@ tailscale up --accept-routes
 | **Pantalla** | ✅ | Framebuffer console |
 | **Touchscreen** | ✅ | Input multitouch |
 | **GPU** | ✅ | Panfrost (Mali-G76) |
-| **Decodificación de vídeo** | En desarrollo | Recursos del VDEC MT6785 incorporados al DTB. Pendiente el soporte de VCU y la validación con LIVI. [Detalles](docs/VIDEO_DECODING.md) |
+| **Decodificación de vídeo** | En desarrollo | El servicio VCU de fábrica anuncia H.264 y H.265 en el teléfono. Pendiente decodificar fotogramas y validarlos con LIVI. [Detalles](docs/VIDEO_DECODING.md) |
 | **WiFi interno** | ✅ | MT6785/WMT + `wlan_gen4m`: conexión WPA2 a Guest1, DHCP, DNS e Internet verificados. [Instalación y resultados](docs/WIFI.md) |
 | **Bluetooth** | ✅ básico | HCI sobre WMT/STP/BTIF: BlueZ, emparejamiento y control RFCOMM verificados con AP de 5 GHz activo. Audio SCO y LIVI pendientes. [Detalles](docs/BLUETOOTH.md) |
 | **Audio** | ✅ | AUX estéreo + micrófono interno verificados con ALSA/PipeWire. Altavoz interno automático al desconectar AUX, probado en el teléfono. Pendiente de validación prolongada en coche. [Resultados](docs/AUDIO_TEST_RESULTS.md) · [Prueba de 5 segundos](docs/AUDIO.md) |

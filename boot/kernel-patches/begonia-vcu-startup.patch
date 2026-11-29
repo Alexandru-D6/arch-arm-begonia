@@ -1,0 +1,24 @@
+--- a/drivers/media/platform/mediatek/vcodec/Kconfig
++++ b/drivers/media/platform/mediatek/vcodec/Kconfig
+@@ -35,3 +35,13 @@ config VIDEO_MEDIATEK_VCODEC
+ 
+ 	  To compile this driver as modules, choose M here: the
+ 	  modules will be called mtk-vcodec-dec and mtk-vcodec-enc.
++
++config VIDEO_MEDIATEK_MT6785_VCU
++	tristate "Xiaomi begonia VCU startup transport"
++	depends on ARCH_MEDIATEK && ARM64 && COMPAT
++	depends on m
++	help
++	  Provide the stock Android vpud daemon with the MT6785 VCU
++	  startup ioctl and shared memory ABI for bring-up testing.
++	  The module is called begonia-vcu and can be loaded manually
++	  on Xiaomi begonia.
+--- a/drivers/media/platform/mediatek/vcodec/Makefile
++++ b/drivers/media/platform/mediatek/vcodec/Makefile
+@@ -2,4 +2,5 @@
+ 
+ obj-y += common/
+ obj-y += encoder/
+ obj-y += decoder/
++obj-$(CONFIG_VIDEO_MEDIATEK_MT6785_VCU) += mt6785-vcu/

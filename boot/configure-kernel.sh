@@ -28,7 +28,7 @@ scripts/config --enable MEMCG_V1 --enable CPUSETS_V1 \
     --module INPUT_REGULATOR_HAPTIC \
     --module MEDIATEK_MT6360_ADC --module LEDS_MT6360 \
     --module MTK_ADSP_MBOX --module MTK_SCP \
-    --module VIDEO_MEDIATEK_VCODEC \
+    --module VIDEO_MEDIATEK_VCODEC --module VIDEO_MEDIATEK_MT6785_VCU \
     --enable USB_USBNET --module USB_RTL8152 --module USB_NET_AX88179_178A \
     --module USB_NET_SMSC95XX --module USB_SERIAL_OPTION \
     --module FUSE_FS \
@@ -55,6 +55,7 @@ done
 grep -Fx 'CONFIG_BT_LE=y' .config
 grep -Fx 'CONFIG_FUSE_FS=m' .config
 grep -Fx 'CONFIG_VIDEO_MEDIATEK_VCODEC=m' .config
+grep -Fx 'CONFIG_VIDEO_MEDIATEK_MT6785_VCU=m' .config
 # Keep servicing a boot-enabled watchdog while waiting for Power to start Arch.
 grep -Fx 'CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y' .config
 grep -Fx 'CONFIG_WATCHDOG_OPEN_TIMEOUT=0' .config

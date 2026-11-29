@@ -3,3 +3,5 @@
 0003-begonia-speaker-codec.patch
 0004-mt6359-begonia-poweroff.patch
 begonia-vcu-startup.patch
+begonia-vdec-ion.patch
+begonia-vdec-video.patch

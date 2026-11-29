@@ -4,11 +4,19 @@ set -euo pipefail
 
 if [[ ${1:-} != --private-mounts ]]; then
     exec unshare --mount --propagation private --pid --fork --kill-child \
-        -- bash "$0" --private-mounts
+        -- bash "$0" --private-mounts "$@"
 fi
+shift
 
 firmware=/sys/class/misc/vcu/firmware
 formats=/sys/class/misc/vcu/formats
+decoder_test=/sys/class/misc/vcu/test_decoder
+ion_stats=/sys/class/misc/ion/buffer_stats
+h264_cycles=${VCU_H264_CYCLES:-0}
+if [[ ! $h264_cycles =~ ^(0|[1-9][0-9]?|100)$ ]]; then
+    echo "VCU_H264_CYCLES must be an integer from 0 to 100" >&2
+    exit 2
+fi
 if [[ ! -c /dev/vcu || ! -r "$firmware" || ! -r "$formats" ]]; then
     echo "Load begonia-vcu before testing vpud" >&2
     exit 1
@@ -17,6 +25,53 @@ if [[ $(<"$firmware") != waiting ]]; then
     echo "The VCU transport is already initialized" >&2
     exit 1
 fi
+
+devices=(null zero random urandom vcu)
+if [[ -c /dev/ion ]]; then
+    devices+=(ion)
+fi
+if ((h264_cycles > 0)) && [[ ! -r "$ion_stats" || ! -c /dev/ion ]]; then
+    echo "Load begonia-ion before testing H.264 DMA buffer lifetime" >&2
+    exit 1
+fi
+
+check_h264_cycles() {
+    local live bytes allocations queries previous_allocations previous_queries cycle poll
+
+    read -r live bytes previous_allocations previous_queries < "$ion_stats"
+    if ((live != 0 || bytes != 0)); then
+        echo "ION allocator is already in use" >&2
+        return 1
+    fi
+
+    for ((cycle = 1; cycle <= h264_cycles; cycle++)); do
+        if ! printf 'H264\n' > "$decoder_test"; then
+            echo "H.264 init/deinit failed on cycle $cycle" >&2
+            return 1
+        fi
+        # The final DMA-buf fput can be deferred when vpud closes an fd.
+        for ((poll = 0; poll < 40; poll++)); do
+            read -r live bytes allocations queries < "$ion_stats"
+            if ((live == 0 && bytes == 0)); then
+                break
+            fi
+            sleep 0.05
+        done
+        if ((live != 0 || bytes != 0)); then
+            echo "H.264 cycle $cycle left $live buffers and $bytes bytes live" >&2
+            return 1
+        fi
+        if ((allocations <= previous_allocations || queries <= previous_queries)); then
+            echo "H.264 cycle $cycle did not allocate a DMA buffer and retrieve an IOVA" >&2
+            return 1
+        fi
+        printf 'H.264 cycle %d/%d released all DMA buffers (%d allocations, %d IOVA queries)\n' \
+            "$cycle" "$h264_cycles" "$((allocations - previous_allocations))" \
+            "$((queries - previous_queries))"
+        previous_allocations=$allocations
+        previous_queries=$queries
+    done
+}
 
 root=$(mktemp -d /run/begonia-vcu.XXXXXX)
 runner=
@@ -53,7 +108,7 @@ mount -t proc -o ro,nosuid,nodev,noexec proc "$root/proc"
 touch "$root/sys/firmware/devicetree/base/model"
 mount -o bind,ro /sys/firmware/devicetree/base/model "$root/sys/firmware/devicetree/base/model"
 
-for name in null zero random urandom vcu; do
+for name in "${devices[@]}"; do
     read -r major minor < <(stat -c '%t %T' "/dev/$name")
     mknod -m 600 "$root/dev/$name" c "$((16#$major))" "$((16#$minor))"
     chown 1013:1013 "$root/dev/$name"
@@ -71,7 +126,11 @@ if [[ -n ${VCU_TRACE:-} ]]; then
     command=(strace -f -o "$VCU_TRACE" "${command[@]}")
 fi
 
-timeout --kill-after=2s 12s "${command[@]}" &
+daemon_timeout=$((12 + 8 * h264_cycles))
+if (($#)); then
+    daemon_timeout=$((daemon_timeout + 25))
+fi
+timeout --kill-after=2s "${daemon_timeout}s" "${command[@]}" &
 runner=$!
 for ((tries = 0; tries < 60; tries++)); do
     supported_formats=$(<"$formats")
@@ -85,10 +144,16 @@ for ((tries = 0; tries < 60; tries++)); do
         *)
             if [[ $status == 'ready '* ]]; then
                 printf '%s\n%s\n' "$status" "$supported_formats"
+                if ((h264_cycles > 0)); then
+                    check_h264_cycles
+                fi
+                if (($#)); then
+                    "$@"
+                fi
                 if [[ ${VCU_TEST_DECODERS:-0} == 1 ]]; then
                     result=0
                     for codec in H264 H265; do
-                        if printf '%s\n' "$codec" > /sys/class/misc/vcu/test_decoder; then
+                        if printf '%s\n' "$codec" > "$decoder_test"; then
                             printf '%s decoder instance opened and closed\n' "$codec"
                         else
                             printf '%s decoder instance check failed\n' "$codec" >&2

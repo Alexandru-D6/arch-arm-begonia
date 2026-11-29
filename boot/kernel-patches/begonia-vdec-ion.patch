@@ -1,0 +1,15 @@
+--- a/drivers/media/platform/mediatek/vcodec/Kconfig
++++ b/drivers/media/platform/mediatek/vcodec/Kconfig
+@@ -45,3 +45,12 @@ config VIDEO_MEDIATEK_MT6785_VCU
+ 	  startup ioctl and shared memory ABI for bring-up testing.
+ 	  The module is called begonia-vcu and can be loaded manually
+ 	  on Xiaomi begonia.
++
++config VIDEO_MEDIATEK_MT6785_ION
++	tristate "Xiaomi begonia VDEC legacy ION allocator"
++	depends on VIDEO_MEDIATEK_MT6785_VCU && IOMMU_DMA
++	select DMA_SHARED_BUFFER
++	default VIDEO_MEDIATEK_MT6785_VCU
++	help
++	  Provide the stock Android vpud with DMA buffers mapped to the
++	  MT6785 video decoder IOMMU. The module is called begonia-ion.

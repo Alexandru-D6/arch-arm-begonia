@@ -7,10 +7,11 @@ references use the existing postmarketOS MT6785 providers.
 [Xiaomi MT6785 device tree](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/777ef5dfc3c93ae5e8f004bec4285230295760b5/arch/arm64/boot/dts/mediatek/mt6785.dts#L3414-L3445)
 · [Xiaomi VDEC port assignments](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/777ef5dfc3c93ae5e8f004bec4285230295760b5/arch/arm64/boot/dts/mediatek/mt6785.dts#L922-L934)
 
-Workflows 02 and 04 build the mainline MediaTek V4L2 codec modules and the
-begonia VCU startup module through `boot/configure-kernel.sh`. The MT6785
-decoder node is disabled pending frame decode support. LIVI currently decodes
-projection video through GStreamer's software decoders.
+Workflows 02 and 04 build the mainline MediaTek V4L2 modules and
+`begonia-vcu`, `begonia-ion` and `begonia-video` through
+`boot/configure-kernel.sh`. The MT6785 decoder node supplies the IOMMU
+ports for work and capture buffers. LIVI currently decodes projection
+video through GStreamer's software decoders.
 
 ## VCU transport
 
@@ -74,10 +75,72 @@ request.
 Set `VCU_TEST_DECODERS=1` in the startup test's environment to try both codec
 instances after the format query. On the Xiaomi, both requests reached the
 stock daemon and its codec worker opened an additional `/dev/vcu` descriptor.
-Instance creation failed in `eVideoMemAlloc`. The vendor worker tried to open
-`/dev/ion`, which the current Linux kernel does not provide. The decoder still
-needs compatible DMA buffer allocation and mapping, GCE submission and a
-V4L2 frame queue.
+Before the allocator was added, instance creation failed in `eVideoMemAlloc`
+after the vendor worker tried to open `/dev/ion`.
+
+## VDEC work-buffer allocator
+
+The stock 32-bit library calls `mt_ion_open`, which sets the client name.
+The normal `eVideoMemAlloc` path then calls `ion_alloc_camera` for heap bit 12,
+shares the handle as an fd, and maps that fd into the daemon. On the bitstream
+path, the daemon imports a DMA-buf fd supplied by the kernel and looks up its
+IOVA through the imported handle. It uses
+MediaTek's multimedia `GET_IOVA` command (group 1, operation 8) with legacy
+VDEC port 23. Teardown unmaps the CPU address, closes the fd and frees the
+handle. The library also has per-buffer cache clean, invalidate and flush
+calls. [Android libion ABI](https://android.googlesource.com/platform/system/memory/libion/+/master/ion.c)
+· [Xiaomi compat ION ABI](https://raw.githubusercontent.com/MiCode/Xiaomi_Kernel_OpenSource/777ef5dfc3c93ae5e8f004bec4285230295760b5/drivers/staging/android/ion/compat_ion.c)
+· [Xiaomi MT6785 port numbering](https://raw.githubusercontent.com/MiCode/Xiaomi_Kernel_OpenSource/777ef5dfc3c93ae5e8f004bec4285230295760b5/drivers/misc/mediatek/m4u/mt6785/m4u_port.h)
+
+`begonia-ion` binds to the enabled VDEC device and exports zeroed DMA-bufs
+with contiguous 32-bit IOVAs in its IOMMU domain. The last handle, fd or
+userspace mapping to go away releases the DMA-buf and the IOMMU mapping.
+The startup test gives the stock daemon access to the root-only device inside
+its private `/dev`.
+
+Boot with the updated begonia DTB and use modules built for that kernel.
+
+```bash
+sudo insmod ./begonia-vcu.ko
+sudo insmod ./begonia-ion.ko
+sudo env VCU_H264_CYCLES=10 bash scripts/test-vcu-startup.sh
+sudo rmmod begonia_ion begonia_vcu
+```
+
+Each cycle must return successful H.264 init and deinit replies, allocate at
+least one DMA-buf, retrieve an IOVA, and return to zero live buffers and
+bytes while the daemon is still running. The four fields in
+`/sys/class/misc/ion/buffer_stats` are live buffers, live bytes, cumulative
+allocations and cumulative IOVA queries.
+
+## H.264 frame bring-up
+
+The stock Android 11 daemon completed ten H.264 init/deinit cycles in an
+ARM64 QEMU guest with an emulated SMMU and on the Xiaomi with its physical
+VDEC IOMMU. Each handset cycle ended with zero live buffers and bytes.
+
+A separate `DEC_START` probe submitted the first access unit of a 128×96
+H.264 clip on a DMA-buf. The stock decoder called `ION_IOC_IMPORT`, retrieved
+the IOVA, and requested a shared mapping of the VDEC register window at
+`0x16000000` with length `0x40000`. `begonia-vcu` now supports that mapping
+for the decoder session and holds the VDEC power domain and clock while the
+mapping exists. The register mapping succeeded in the guest, and
+`DEC_START` completed on the Xiaomi. [Xiaomi VCU buffer and register ABI](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/777ef5dfc3c93ae5e8f004bec4285230295760b5/drivers/media/platform/mtk-vcu/mtk_vcu.c)
+
+The handset returned `MM21` with two logical planes. The stock decoder writes
+the planes into a contiguous IOVA span. The driver synchronizes the encoded
+input for the device, acknowledges the VDEC completion, and copies the tiled
+planes to the two V4L2 CAPTURE buffers. Firmware references keep the DMA
+surfaces live until release or stream teardown.
+[Linux MM21 layout](https://docs.kernel.org/6.16/userspace-api/media/v4l/pixfmt-yuv-planar.html)
+
+On the Xiaomi, six consecutive runs through `/dev/videoN` each decoded all
+five 128×96 frames in the test clip. Every frame matched the I420 reference
+byte for byte. All 60 H.264 init/deinit cycles and all six V4L2 stream
+teardowns ended with zero live DMA buffers and zero allocated bytes. The
+final run also checked the allocator with `vpud` still running after the
+V4L2 client closed. The handset tests used a temporary VDEC platform device
+on the running kernel.
 
 ## Handset acceptance
 
@@ -102,6 +165,38 @@ Use the AppImage's `resources/gstreamer/linux-arm64` directory and raw Annex B
 elementary streams. The test passes when a V4L2 pipeline returns decoded buffers.
 On the running Xiaomi, LIVI's bundle registered no V4L2 decoder factory for
 either codec. Its software decoders each produced all five test frames.
+
+Use FFmpeg and libx264 on a host to generate the aligned five-frame H.264 clip
+and the software reference for the byte-for-byte check.
+
+```bash
+ffmpeg -f lavfi -i testsrc2=size=128x96:rate=5 -frames:v 5 \
+    -c:v libx264 -profile:v baseline -threads 1 -pix_fmt yuv420p \
+    -x264-params keyint=5:min-keyint=5:scenecut=0:aud=1:repeat-headers=1 \
+    -f h264 known.264
+ffmpeg -i known.264 -pix_fmt yuv420p -f rawvideo known.i420
+```
+
+Boot the updated DTB and load the V4L2 module built for that kernel.
+`modprobe` also loads its allocator and transport dependencies. Select the
+`begonia-vdec` device shown by `v4l2-ctl --list-devices`.
+
+```bash
+sudo modprobe begonia-video
+sudo env VCU_H264_CYCLES=10 bash scripts/test-vcu-startup.sh \
+    python3 scripts/test-v4l2-h264.py /dev/videoN known.264 known.i420
+cat /sys/class/misc/ion/buffer_stats
+```
+
+The direct test queues one Annex B access unit per OUTPUT buffer, untiles the
+returned MM21 CAPTURE planes into I420, and compares each frame in display
+order. The current driver expects the caller to configure the capture
+dimensions before streaming. Midstream resolution changes and draining
+delayed pictures remain outside the verified bring-up path.
+
+The same reference can be passed as the fourth argument to
+`test-livi-hw-decoder.sh` to require the bundled GStreamer decoder's entire
+I420 output to match.
 
 Then run an Android Auto session and check `journalctl -u livi-kiosk -b` for the
 actual decoder selected and the first decoded frame. Compare CPU use and dropped

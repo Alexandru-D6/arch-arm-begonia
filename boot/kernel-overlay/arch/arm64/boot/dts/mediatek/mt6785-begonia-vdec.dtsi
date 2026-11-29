@@ -24,7 +24,7 @@
 			 <&iommu M4U_PORT_VDEC_UFO_ENC_EXT>,
 			 <&iommu M4U_PORT_VDEC_RG_CTRL_DMA_EXT>;
 
-		/* Enable once the MT6785 VCU and decoder drivers are ready. */
-		status = "disabled";
+		/* The allocator uses the VDEC IOMMU ports for codec work buffers. */
+		status = "okay";
 	};
 };

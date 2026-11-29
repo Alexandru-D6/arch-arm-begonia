@@ -1,0 +1,17 @@
+--- a/drivers/media/platform/mediatek/vcodec/Kconfig
++++ b/drivers/media/platform/mediatek/vcodec/Kconfig
+@@ -54,3 +54,14 @@ config VIDEO_MEDIATEK_MT6785_ION
+ 	help
+ 	  Provide the stock Android vpud with DMA buffers mapped to the
+ 	  MT6785 video decoder IOMMU. The module is called begonia-ion.
++
++config VIDEO_MEDIATEK_MT6785_VDEC
++	tristate "Xiaomi begonia H.264 V4L2 decoder"
++	depends on VIDEO_MEDIATEK_MT6785_ION && VIDEO_DEV
++	select V4L2_MEM2MEM_DEV
++	select VIDEOBUF2_VMALLOC
++	help
++	  Expose the MT6785 H.264 VCU backend as a V4L2 memory-to-memory
++	  decoder. The begonia-video module uses begonia-vcu and begonia-ion.
++	  A stock vpud session must be running to stream.
++

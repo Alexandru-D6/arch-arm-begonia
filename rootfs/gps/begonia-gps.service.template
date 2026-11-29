@@ -1,8 +1,8 @@
 [Unit]
 Description=Begonia internal GPS for LIVI
 PartOf=livi-kiosk.service
-After=begonia-wifi.service livi-kiosk.service
-Wants=begonia-wifi.service
+After=begonia-wifi.service livi-kiosk.service begonia-gps-epo.service
+Wants=begonia-wifi.service begonia-gps-epo.service
 StartLimitIntervalSec=120
 StartLimitBurst=3
 

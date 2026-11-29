@@ -5,23 +5,70 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/timex.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 static int output = -1;
 static volatile sig_atomic_t stopping;
 static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool time_requested = 1;
+static atomic_int previous_satellites = -1;
 
 static void ignore(void) { }
 static void ignore_data(void *data) { (void)data; }
 static void ignore_info(const void *data) { (void)data; }
 static void ignore_capabilities(uint32_t capabilities) { (void)capabilities; }
 static void stop_signal(int sig) { (void)sig; stopping = 1; }
+static void request_time(void) { atomic_store(&time_requested, 1); }
+
+static void satellite_count(void *data)
+{
+	/* Both legacy GpsSvStatus and GnssSvStatus begin with these fields. */
+	const struct { size_t size; int count; } *status = data;
+	if (!status || status->size < offsetof(struct { size_t size; int count; }, count) + sizeof(int) ||
+	    status->count < 0 || status->count > 256)
+		return;
+	if (atomic_exchange(&previous_satellites, status->count) != status->count)
+		fprintf(stderr, "GPS satellites reported by HAL: %d\n", status->count);
+}
+
+static int64_t milliseconds(struct timespec time)
+{
+	return (int64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+}
+
+/* The HAL expects UTC epoch milliseconds paired with Android elapsedRealtime
+ * (CLOCK_BOOTTIME), never local time or CLOCK_MONOTONIC, which excludes suspend.
+ * An RTC date alone is not evidence of accuracy: wait for kernel NTP sync and
+ * carry its error bound rather than claiming invented millisecond precision.
+ */
+static int inject_system_time(const struct gps_interface *gps)
+{
+	struct timex state = {0};
+	struct timespec reference, utc, end;
+	int clock_state = adjtimex(&state);
+	if (!gps->inject_time || clock_state < 0 || clock_state == TIME_ERROR || (state.status & STA_UNSYNC) ||
+	    state.maxerror < 0 || clock_gettime(CLOCK_BOOTTIME, &reference) ||
+	    clock_gettime(CLOCK_REALTIME, &utc) || clock_gettime(CLOCK_BOOTTIME, &end))
+		return -1;
+	int64_t uncertainty = (int64_t)state.maxerror / 1000 + 2 +
+		milliseconds(end) - milliseconds(reference);
+	if (uncertainty < 0 || uncertainty > INT_MAX)
+		return -1;
+	int result = gps->inject_time(milliseconds(utc), milliseconds(reference), (int)uncertainty);
+	fprintf(stderr, "GPS UTC assistance: %s (uncertainty %lld ms)\n",
+		result ? "rejected" : "injected", (long long)uncertainty);
+	return result;
+}
 
 static void nmea(int64_t timestamp, const char *sentence, int length)
 {
@@ -67,15 +114,15 @@ static struct gps_callbacks callbacks = {
 	.size = sizeof(callbacks),
 	.location = ignore_data,
 	.status = ignore_data,
-	.satellites = ignore_data,
+	.satellites = satellite_count,
 	.nmea = nmea,
 	.capabilities = ignore_capabilities,
 	.acquire_wakelock = ignore,
 	.release_wakelock = ignore,
 	.create_thread = create_thread,
-	.request_time = ignore,
+	.request_time = request_time,
 	.system_info = ignore_info,
-	.gnss_satellites = ignore_data,
+	.gnss_satellites = satellite_count,
 	.mediatek_extension1 = ignore,
 	.mediatek_extension2 = ignore,
 };
@@ -134,14 +181,22 @@ int main(int argc, char **argv)
 		perror("GPS PTY link");
 		return 1;
 	}
-	/* Standalone = 0, periodic = 0. No invented time or location is injected. */
+	/* Standalone = 0, periodic = 0. No location is invented. */
 	if (gps->set_position_mode(0, 0, 1000, 0, 0) || gps->start()) {
 		fprintf(stderr, "GPS HAL start failed\n");
 		unlink(argv[1]);
 		return 1;
 	}
 	fprintf(stderr, "GPS started; NMEA at %s\n", argv[1]);
+	int64_t next_time = 0;
 	while (!stopping) {
+		struct timespec now;
+		if (!clock_gettime(CLOCK_BOOTTIME, &now) &&
+		    (atomic_exchange(&time_requested, 0) || milliseconds(now) >= next_time)) {
+			if (inject_system_time(gps))
+				fprintf(stderr, "GPS UTC assistance deferred; waiting for a synchronized clock or HAL\n");
+			next_time = milliseconds(now) + 60000;
+		}
 		/* Drain LIVI's u-blox identity polls; this receiver is MediaTek. */
 		char discard[256];
 		while (read(output, discard, sizeof(discard)) > 0) { }

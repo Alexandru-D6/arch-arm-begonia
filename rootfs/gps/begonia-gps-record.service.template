@@ -1,0 +1,20 @@
+[Unit]
+Description=Record outdoor GPS diagnostics
+After=begonia-gps.service
+Wants=begonia-gps.service
+ConditionPathExists=/var/lib/begonia-gps-recording/armed-until
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/begonia-gps/begonia-gps-record --state __HOME__/.config/LIVI/state/gps.json
+StateDirectory=begonia-gps-recording
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

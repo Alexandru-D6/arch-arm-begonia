@@ -50,11 +50,17 @@ PY
 chroot "$root" pacman -S --noconfirm --needed python
 destination=$root/usr/local/lib/begonia-gps
 install -d -m755 "$destination"
-install -m755 "$script_dir/gps/begonia-gps" "$adapters/begonia-gps-nmea" "$destination/"
+install -m755 "$script_dir/gps/begonia-gps" "$script_dir/gps/begonia-gps-epo" "$adapters/begonia-gps-nmea" "$destination/"
+install -m755 "$script_dir/gps/begonia-gps-record" "$destination/"
 install -m644 "$adapters/begonia-gps-properties32.so" "$adapters/begonia-gps-properties64.so" "$destination/"
 install -Dm644 "$script_dir/gps/LICENSE.android-abi" "$root/usr/share/doc/begonia-gps/LICENSE.android-abi"
 install -d -m755 "$root/etc/systemd/system"
 sed -e "s|__GROUP__|$gid|g" -e "s|__HOME__|$user_home|g" \
     "$script_dir/gps/begonia-gps.service.template" > "$root/etc/systemd/system/begonia-gps.service"
-chroot "$root" systemctl enable begonia-gps.service
+sed -e "s|__HOME__|$user_home|g" "$script_dir/gps/begonia-gps-epo.service.template" \
+    > "$root/etc/systemd/system/begonia-gps-epo.service"
+install -m644 "$script_dir/gps/begonia-gps-epo.timer" "$root/etc/systemd/system/"
+sed -e "s|__HOME__|$user_home|g" "$script_dir/gps/begonia-gps-record.service.template" \
+    > "$root/etc/systemd/system/begonia-gps-record.service"
+chroot "$root" systemctl enable begonia-gps.service begonia-gps-epo.timer
 echo "Internal GPS staged for $kiosk_user; restart LIVI after installing the GPS-enabled kernel."

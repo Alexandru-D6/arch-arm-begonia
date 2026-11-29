@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Begonia GPS orbit assistance
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=30min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Bounded, persistent GPS diagnostics without consuming LIVI's serial stream."""
+import argparse
+from datetime import datetime, timezone
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
+import selectors
+import signal
+import subprocess
+import time
+
+DIRECTORY = Path("/var/lib/begonia-gps-recording")
+stopping = False
+
+
+def boottime():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def read_file(path, limit=262144):
+    try:
+        with open(path) as stream:
+            return stream.read(limit)
+    except OSError as error:
+        return {"error": str(error)}
+
+
+def gps_state(path):
+    value = read_file(path)
+    if isinstance(value, dict):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return {"error": "GPS state is not valid JSON", "raw": value[:512]}
+
+
+def command(*args):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        return {"exit": result.returncode, "stdout": result.stdout[:131072],
+                "stderr": result.stderr[:4096]}
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"error": str(error)}
+
+
+def snapshot():
+    pins = Path("/sys/kernel/debug/pinctrl")
+    antenna = {}
+    for path in pins.glob("*/pinconf-pins"):
+        data = read_file(path)
+        antenna[str(path)] = ([line for line in data.splitlines() if line.startswith("pin 74 ")]
+                              if isinstance(data, str) else data)
+    return {
+        "services": command("systemctl", "show", "--no-pager", "-p", "Id,ActiveState,SubState,NRestarts,ExecMainStatus",
+                            "begonia-gps", "livi-kiosk", "begonia-gps-epo"),
+        "clock": command("timedatectl", "show", "-p", "Timezone,NTPSynchronized,NTP"),
+        "network": command("ip", "-br", "address"),
+        "antenna": antenna,
+        "regulators": read_file("/sys/kernel/debug/regulator/regulator_summary"),
+    }
+
+
+class Recording:
+    def __init__(self, directory):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.directory = directory
+        self.log = logging.Logger("gps-recording")
+        self.handler = RotatingFileHandler(directory / "events.jsonl", maxBytes=8 * 1024 * 1024,
+                                           backupCount=7, encoding="utf-8")
+        self.log.addHandler(self.handler)
+        self.boot_id = read_file("/proc/sys/kernel/random/boot_id")
+        if isinstance(self.boot_id, str):
+            self.boot_id = self.boot_id.strip()
+
+    def write(self, kind, value):
+        self.log.warning(json.dumps({"utc": datetime.now(timezone.utc).isoformat(),
+                                     "boottime": boottime(), "boot_id": self.boot_id,
+                                     "kind": kind, "data": value}, separators=(",", ":")))
+
+    def status(self, value):
+        temporary = self.directory / ".status.json.tmp"
+        temporary.write_text(json.dumps(value, indent=2) + "\n")
+        temporary.replace(self.directory / "status.json")
+        self.handler.flush()
+        if self.handler.stream:
+            os.fsync(self.handler.stream.fileno())
+
+    def close(self):
+        self.handler.close()
+
+
+def record(directory, state, duration):
+    until = float((directory / "armed-until").read_text())
+    if until <= time.time():
+        print("GPS recording window has expired", flush=True)
+        return
+    recording = Recording(directory)
+    deadline = boottime() + duration
+    recording.write("start", {"armed_until": until, "maximum_seconds": duration,
+                              "kernel": os.uname().release, "snapshot": snapshot()})
+    # Read the journal, not the PTY: a second serial reader would steal NMEA
+    # bytes from LIVI and could cause the fault this recorder is investigating.
+    journal = subprocess.Popen([
+        "journalctl", "-b", "--follow", "--since=-2min", "--output=json", "--no-pager",
+        "_SYSTEMD_UNIT=begonia-gps.service", "+", "_SYSTEMD_UNIT=begonia-gps-epo.service",
+        "+", "_SYSTEMD_UNIT=livi-kiosk.service", "+", "_SYSTEMD_UNIT=systemd-timesyncd.service",
+        "+", "_TRANSPORT=kernel"], stdout=subprocess.PIPE)
+    selector = selectors.DefaultSelector()
+    selector.register(journal.stdout, selectors.EVENT_READ)
+    buffer = b""
+    next_state = next_snapshot = next_status = 0
+    status = {"running": True, "boot_id": recording.boot_id, "armed_until": until,
+              "stops_at_boottime": deadline, "directory": str(directory)}
+    reason = "stopped"
+    try:
+        while not stopping:
+            now = boottime()
+            if now >= deadline or time.time() >= until:
+                reason = "recording window complete"
+                break
+            if now >= next_state:
+                value = gps_state(state)
+                recording.write("gps", value)
+                status["last_sample_utc"] = datetime.now(timezone.utc).isoformat()
+                status["gps"] = value
+                next_state = now + 1
+            if now >= next_snapshot:
+                recording.write("snapshot", snapshot())
+                next_snapshot = now + 60
+            if now >= next_status:
+                recording.status(status)
+                next_status = now + 15
+            for key, _mask in selector.select(timeout=0.2):
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError("GPS journal follower exited")
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    try:
+                        entry = json.loads(line)
+                        recording.write("journal", {key: entry[key] for key in (
+                            "MESSAGE", "_SYSTEMD_UNIT", "_TRANSPORT", "__REALTIME_TIMESTAMP",
+                            "__MONOTONIC_TIMESTAMP", "_BOOT_ID") if key in entry})
+                    except ValueError:
+                        recording.write("journal_error", line[:512].decode(errors="replace"))
+                if len(buffer) > 1024 * 1024:
+                    recording.write("journal_error", "oversized journal entry discarded")
+                    buffer = b""
+    finally:
+        journal.terminate()
+        try:
+            journal.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            journal.kill()
+            journal.wait()
+        selector.close()
+        journal.stdout.close()
+        status.update(running=False, reason=reason)
+        recording.write("stop", status)
+        recording.status(status)
+        recording.close()
+
+
+def stop(_signum, _frame):
+    global stopping
+    stopping = True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--directory", type=Path, default=DIRECTORY)
+    parser.add_argument("--duration", type=float, default=4 * 3600)
+    parser.add_argument("--arm-hours", type=float)
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.arm_hours is not None:
+        args.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (args.directory / "armed-until").write_text(str(time.time() + args.arm_hours * 3600) + "\n")
+        print(f"GPS recording armed for {args.arm_hours:g} hours", flush=True)
+        return
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    record(args.directory, args.state, args.duration)
+
+
+if __name__ == "__main__":
+    main()

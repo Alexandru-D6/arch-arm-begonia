@@ -1,0 +1,12 @@
+[Unit]
+Description=Orbit assistance for Begonia GPS
+After=network.target systemd-timesyncd.service
+Before=begonia-gps.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/begonia-gps/begonia-gps-epo --config __HOME__/.config/LIVI/config.json
+StateDirectory=begonia-gps
+StateDirectoryMode=0700
+TimeoutStartSec=25
+UMask=0077

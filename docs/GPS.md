@@ -30,10 +30,28 @@ The installer does not download or redistribute proprietary GPS binaries.
 The adapters provide the Android properties the engine needs and use its
 legacy GPS HAL. Only the required device nodes enter the chroot; Android
 binder devices are excluded because no Android service managers run on Arch.
-Android inertial-sensor fusion is disabled. Cellular assistance and automatic
-EPO downloads are not configured, so a first standalone fix needs a clear view
-of the sky and may take longer than on Android. Cache and assistance state
-remain under `/var/lib/begonia-gps`; stock calibration is never written.
+Android inertial-sensor fusion is disabled. Cellular assistance is not
+configured. The adapter supplies UTC time with a boot-time reference and the
+kernel's error estimate only after the system clock is NTP-synchronized. It
+handles HAL time requests and retries once a minute, including when NTP becomes
+available after GPS startup. The display time zone does not affect this UTC
+assistance.
+
+`begonia-gps-epo.service` fetches three days of GPS/GLONASS orbit predictions
+from MediaTek over HTTPS using Arch's DNS and certificate validation. Android's
+resolver depends on the absent `netd` service and cannot download these itself.
+The updater validates the provider's checksum, record layout and date coverage,
+then atomically installs `EPO.DAT` and `EPOHAL.DAT`. It runs before GPS service
+startup; a timer checks every 30 minutes and refreshes files after 20 hours or
+when less than a day of coverage remains. Downloads are skipped when LIVI's
+internal GPS is disabled or another receiver is selected. Failed downloads do
+not block standalone GPS or replace the previous files. Internet access is
+needed for NTP and refreshing assistance, but not for standalone reception.
+
+A first fix still needs sufficient satellite signal, ideally a clear view of
+the sky. Assistance cannot overcome indoor signal attenuation. Cache and
+assistance state remain under `/var/lib/begonia-gps`; stock calibration is
+never written.
 The stock daemon may log failed connections to absent Android assistance,
 logging and sensor services. These are separate from receiving NMEA.
 
@@ -66,11 +84,56 @@ and preserves unrelated settings and a deliberate GPS-off setting. In that
 case enable GPS in **Settings → General → GPS**. Offline rootfs installation
 enables services without starting them.
 
+## Outdoor diagnostic recording
+
+`begonia-gps-record.service` is installed but disabled by default. To prepare
+an outdoor test, arm it for the next 24 hours and start it:
+
+```bash
+sudo /usr/local/lib/begonia-gps/begonia-gps-record \
+  --state /home/alarm/.config/LIVI/state/gps.json --arm-hours 24
+sudo systemctl enable --now begonia-gps-record
+```
+
+The recorder works without USB or Internet and starts again after a reboot
+within the armed window. It records for at most four hours per run. Leave GPS
+enabled in LIVI, take the handset to an open location, and allow 10–15 minutes
+of stationary reception before reconnecting USB.
+
+Logs stay on the phone under `/var/lib/begonia-gps-recording/`, accessible to
+root only. `events.jsonl` and seven rotated backups retain at most approximately
+64 MiB. Each record includes UTC, time since boot including suspend, and the
+boot ID. The recorder saves LIVI's complete GPS state once a second, GPS/LIVI/
+time-service and kernel journal messages, and a hardware/service/clock/network
+snapshot every minute. This includes any acquired positions. It reads the
+state JSON and journal, **never the GPS PTY**, so it cannot steal serial data
+from LIVI. `status.json` shows the latest sample and recorder status; files are
+flushed with `fsync` every 15 seconds.
+
+After reconnecting, stop recording before collecting the retained files:
+
+```bash
+sudo systemctl disable --now begonia-gps-record
+sudo tar -czf /tmp/begonia-gps-recording.tar.gz -C /var/lib begonia-gps-recording
+```
+
+Re-arm and restart the service for another test. Expired recording windows
+do not collect further positions, and existing files remain available.
+
+On 2026-11-27 the recorder was armed and enabled on the development handset.
+Live verification confirmed growing GPS samples, journal and hardware records,
+root-only files, and a running service with no restarts. All 13 GPS tests
+passed, including missing/partial state, bounded log rotation and expired
+recording windows. The recording unit passed handset `systemd-analyze verify`.
+
 ## Verification and rollback
 
 ```bash
 systemctl status begonia-gps livi-kiosk
+systemctl status begonia-gps-epo.timer
+journalctl -b -u begonia-gps-epo
 journalctl -b -u begonia-gps
+timedatectl
 cat ~/.config/LIVI/state/gps.json
 ```
 
@@ -83,7 +146,7 @@ To stop using this integration, turn GPS off in LIVI or select another
 receiver. To remove automatic startup:
 
 ```bash
-sudo systemctl disable --now begonia-gps
+sudo systemctl disable --now begonia-gps begonia-gps-epo.timer
 ```
 
 The development handset's pre-change boot image and WMT module are backed up
@@ -111,6 +174,35 @@ All 43 host tests passed, including a fake HAL driving the actual NMEA adapter
 through a real PTY. Both Android adapter architectures and the GPS-enabled
 WMT/GPS modules compiled successfully. `systemd-analyze verify` passed on the
 handset. A complete workflow image build has not been run for this change.
+
+### Assistance repair — 2026-11-27
+
+The handset had a connected NMEA stream but no satellites. GPIO74 was high
+while GPS ran, the positioning engine read its factory calibration, and binary
+traffic flowed in both directions through `/dev/stpgps`. Arch's clock was
+corrected and NTP synchronized over USB; changing the time zone alone did not
+restore reception.
+
+The adapter previously ignored UTC assistance requests and never called
+`inject_time`. The stock daemon's orbit downloads also failed inside the
+Android chroot. The updated adapter and native Linux orbit updater were built
+and installed on the handset. Logs confirmed UTC assistance injection with
+approximately 80 ms uncertainty, successful HTTPS downloads, and the engine's
+`EPO file is valid` confirmation. The orbit refresh timer is enabled.
+
+**Satellite reception remains unverified:** both the HAL's own satellite
+callback and LIVI reported zero satellites during the indoor test. This rules
+out a LIVI-only satellite display problem, but does not establish whether weak
+indoor signals or an additional receiver issue explains the remaining failure.
+A clear-sky test is still required; these assistance repairs are not proof of
+a working satellite fix.
+
+The pre-update adapters, service and writable GPS state are backed up in
+`/root/begonia-gps-before-20261127/` on the handset. Host build and diagnostic
+artifacts are under the ignored `release/gps-20261127/` directory. All 54 host
+tests passed, both Android adapter architectures compiled, and the new systemd
+units passed `systemd-analyze verify` on the handset. The complete workflow
+image build and a real navigation fix remain untested.
 
 ## Sources
 

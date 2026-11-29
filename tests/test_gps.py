@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import hashlib
 import os
 from pathlib import Path
 import select
@@ -18,6 +19,97 @@ loader = importlib.machinery.SourceFileLoader("begonia_gps", str(SOURCE / "begon
 spec = importlib.util.spec_from_loader(loader.name, loader)
 gps = importlib.util.module_from_spec(spec)
 loader.exec_module(gps)
+epo_loader = importlib.machinery.SourceFileLoader("begonia_epo", str(SOURCE / "begonia-gps-epo"))
+epo_spec = importlib.util.spec_from_loader(epo_loader.name, epo_loader)
+epo = importlib.util.module_from_spec(epo_spec)
+epo_loader.exec_module(epo)
+record_loader = importlib.machinery.SourceFileLoader("begonia_record", str(SOURCE / "begonia-gps-record"))
+record_spec = importlib.util.spec_from_loader(record_loader.name, record_loader)
+recorder = importlib.util.module_from_spec(record_spec)
+record_loader.exec_module(recorder)
+
+
+class GpsRecordingTests(unittest.TestCase):
+    def test_missing_or_partial_gps_state_does_not_stop_sampling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gps.json"
+            self.assertIn("error", recorder.gps_state(path))
+            path.write_text("{partial")
+            self.assertIn("error", recorder.gps_state(path))
+            value = {"payload": {"receiver": {"satellitesVisible": 6}}}
+            path.write_text(json.dumps(value))
+            self.assertEqual(recorder.gps_state(path), value)
+
+    def test_recording_rotates_and_keeps_latest_complete_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            recording = recorder.Recording(path)
+            try:
+                recording.handler.maxBytes = 512
+                recording.handler.backupCount = 2
+                for index in range(50):
+                    recording.write("gps", {"index": index})
+                recording.status({"running": True})
+            finally:
+                recording.close()
+            logs = list(path.glob("events.jsonl*"))
+            self.assertEqual(len(logs), 3)
+            self.assertTrue(all(p.stat().st_size <= 512 for p in logs))
+            records = [json.loads(line) for p in logs for line in p.read_text().splitlines()]
+            self.assertEqual(max(r["data"]["index"] for r in records), 49)
+            self.assertGreater(min(r["data"]["index"] for r in records), 0)
+            self.assertTrue(json.loads((path / "status.json").read_text())["running"])
+
+    def test_expired_arming_does_not_start_journal_or_collect_location(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "armed-until").write_text(str(time.time() - 1))
+            with patch.object(recorder, "snapshot") as snapshot, \
+                    patch.object(recorder.subprocess, "Popen") as process:
+                recorder.record(path, path / "gps.json", 60)
+                snapshot.assert_not_called()
+                process.assert_not_called()
+            self.assertFalse((path / "events.jsonl").exists())
+
+
+class GpsOrbitTests(unittest.TestCase):
+    def setUp(self):
+        self.start = 411048
+        self.now = epo.GPS_EPOCH + self.start * 3600 + 12 * 3600
+        self.data = b"".join((self.start + epoch * 6).to_bytes(3, "little") + bytes([sv]) + bytes(68)
+                             for epoch in range(12) for sv in epo.SATELLITES)
+        self.metadata = hashlib.md5(self.data).hexdigest().encode() + b" \0 \0\n"
+
+    def test_orbits_must_be_complete_current_and_have_expected_satellite_records(self):
+        self.assertGreater(epo.valid_until(self.data, self.now), self.now)
+        for data, now in [(self.data[:-1], self.now), (self.data, self.now + 72 * 3600),
+                          (self.data, self.now - 24 * 3600),
+                          (self.data[:3] + b"\xff" + self.data[4:], self.now)]:
+            with self.subTest(now=now, length=len(data)), self.assertRaises(ValueError):
+                epo.valid_until(data, now)
+
+    def test_failed_or_corrupt_download_preserves_existing_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "EPOHAL.DAT").write_bytes(b"old cache")
+            for results in ([OSError("offline"), OSError("offline")],
+                            [self.metadata, b"corrupt", self.metadata, b"corrupt"]):
+                with patch.object(epo, "fetch", side_effect=results), self.assertRaises(RuntimeError):
+                    epo.update(path, self.now)
+                self.assertEqual((path / "EPOHAL.DAT").read_bytes(), b"old cache")
+
+    def test_fallback_download_is_validated_and_fresh_cache_avoids_network(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with patch.object(epo, "fetch", side_effect=[OSError("offline"), self.metadata, self.data]):
+                epo.update(path, self.now)
+            self.assertEqual((path / "EPOHAL.DAT").read_bytes(), self.data)
+            self.assertEqual((path / "EPO.DAT").read_bytes(), self.data)
+            self.assertEqual(list(path.glob(".epo-*")), [])
+            os.utime(path / "EPOHAL.DAT", (self.now, self.now))
+            with patch.object(epo, "fetch") as fetch:
+                epo.update(path, self.now + 3600)
+                fetch.assert_not_called()
 
 
 class GpsInstallTests(unittest.TestCase):
@@ -122,6 +214,67 @@ class GpsSupervisorTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("cc"), "native C compiler required for the fake HAL")
 class GpsNmeaTests(unittest.TestCase):
+    def test_time_assistance_requires_sync_and_pairs_utc_with_boottime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            source = directory / "time-test.c"
+            source.write_text(r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <sys/timex.h>
+#include <time.h>
+static int flags, clock_state, boottime_reads, calls;
+static int query_time(struct timex *state) {
+    state->status = flags;
+    state->maxerror = 123456;
+    return clock_state;
+}
+static int read_clock(clockid_t clock, struct timespec *out) {
+    if (clock == CLOCK_REALTIME) {
+        *out = (struct timespec){2000000000, 123000000};
+    } else {
+        assert(clock == CLOCK_BOOTTIME);
+        *out = (struct timespec){100, boottime_reads++ ? 2500000 : 0};
+    }
+    return 0;
+}
+#define adjtimex query_time
+#define clock_gettime read_clock
+#define main adapter_main
+#include "begonia-gps-nmea.c"
+#undef main
+static int inject(int64_t utc, int64_t reference, int uncertainty) {
+    assert(utc == 2000000000123LL);
+    assert(reference == 100000);
+    assert(uncertainty == 127);
+    calls++;
+    return 0;
+}
+int main(void) {
+    struct gps_interface iface = {.inject_time = inject};
+    flags = STA_UNSYNC;
+    assert(inject_system_time(&iface) != 0 && calls == 0);
+    flags = 0;
+    clock_state = TIME_ERROR;
+    assert(inject_system_time(&iface) != 0 && calls == 0);
+    clock_state = -1;
+    assert(inject_system_time(&iface) != 0 && calls == 0);
+    clock_state = TIME_OK;
+    assert(inject_system_time(&iface) == 0 && calls == 1);
+    iface.inject_time = NULL;
+    assert(inject_system_time(&iface) != 0 && calls == 1);
+    atomic_store(&time_requested, 0);
+    callbacks.request_time();
+    assert(atomic_load(&time_requested));
+    return 0;
+}
+''')
+            binary = directory / "time-test"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-I", str(SOURCE),
+                            str(source), "-ldl", "-pthread", "-o", str(binary)],
+                           check=True, capture_output=True)
+            subprocess.run([str(binary)], check=True, capture_output=True, timeout=5)
+
     def test_nmea_crosses_a_real_pty_and_link_is_removed_on_stop(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

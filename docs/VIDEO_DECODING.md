@@ -181,6 +181,11 @@ references byte for byte and reached end of stream. The bundled
 LIVI's running compositor. The allocator returned to zero live buffers
 while `vpud` was still running.
 
+A live Android Auto session negotiated NV12 DMA-bufs and left the panel
+black. The Begonia kiosk sets `LIVI_GST_SINK` to convert system-memory NV12
+to BGRx before `waylandsink`. The panel showed the Android Auto picture
+with this setting and LIVI continued using `v4l2h264dec` for H.264.
+
 The image installer enables `begonia-vpud.service` as a dependency of the
 LIVI kiosk. On a boot with the VDEC device tree node and the stock Android
 partitions present, the service starts `vpud` and registers the video

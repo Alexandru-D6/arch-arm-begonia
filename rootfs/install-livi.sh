@@ -54,6 +54,8 @@ install -Dm644 "$script_dir/livi/90-begonia-power-button.conf" "$root/etc/system
 install -Dm755 "$script_dir/livi/livi-bluetooth-ready.sh" "$root/usr/local/lib/livi/livi-bluetooth-ready.sh"
 install -Dm644 "$script_dir/livi/begonia-vpud.sh" "$root/usr/local/lib/livi/begonia-vpud.sh"
 install -Dm644 "$script_dir/livi/begonia-vpud.service" "$root/etc/systemd/system/begonia-vpud.service"
+install -Dm644 "$script_dir/livi/livi-kiosk-begonia-rgb.conf" \
+    "$root/etc/systemd/system/livi-kiosk.service.d/90-begonia-rgb-output.conf"
 install -Dm644 "$script_dir/livi/livi-kiosk.pam" "$root/etc/pam.d/livi-kiosk"
 # LIVI creates the AP unit when wireless is enabled. Keep board-specific
 # ordering and station isolation outside that upstream-managed unit.

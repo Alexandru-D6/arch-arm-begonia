@@ -65,6 +65,10 @@ static void begonia_video_format(struct v4l2_pix_format_mplane *pix, bool output
 	u32 width = clamp_t(u32, ALIGN_DOWN(pix->width, 2), 64, 1920);
 	u32 height = clamp_t(u32, ALIGN_DOWN(pix->height, 2), 64, 1088);
 	u32 fourcc = pix->pixelformat;
+	u32 colorspace = pix->colorspace ?: V4L2_COLORSPACE_REC709;
+	u32 ycbcr_enc = pix->ycbcr_enc;
+	u32 quantization = pix->quantization;
+	u32 xfer_func = pix->xfer_func;
 	u32 stride = ALIGN(width, 16);
 	u32 rows = fourcc == V4L2_PIX_FMT_MM21 ? ALIGN(height, 32) : height;
 
@@ -73,7 +77,10 @@ static void begonia_video_format(struct v4l2_pix_format_mplane *pix, bool output
 		.height = height,
 		.pixelformat = output ? V4L2_PIX_FMT_H264 : V4L2_PIX_FMT_NV12M,
 		.field = V4L2_FIELD_NONE,
-		.colorspace = V4L2_COLORSPACE_REC709,
+		.colorspace = colorspace,
+		.ycbcr_enc = ycbcr_enc,
+		.quantization = quantization,
+		.xfer_func = xfer_func,
 		.num_planes = output ? 1 : 2,
 	};
 	if (output) {

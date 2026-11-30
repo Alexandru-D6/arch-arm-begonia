@@ -70,9 +70,9 @@ discoverable off
 quit
 ```
 
-LIVI's pairing UI and phone-call profile registration remain separate work.
-A paired phone need not remain connected when no Bluetooth profile is in use.
-RFCOMM control support does not establish a working SCO voice route.
+A paired phone may disconnect when no Bluetooth profile is in use. LIVI and
+WirePlumber configure the projection and hands-free profiles at kiosk startup.
+See [LIVI integration](LIVI.md).
 
 ## Handset results — 2026-11-24
 
@@ -101,8 +101,44 @@ the second paired successfully. The source phone disconnected after service
 discovery when no application profile was held open; the explicit RFCOMM test
 subsequently established and closed its own control connection.
 
-SCO audio, calls, suspend/resume, forced controller reset recovery, sustained
-simultaneous AP/Bluetooth traffic and LIVI handover are not yet qualified.
+Suspend/resume, forced controller reset recovery and sustained simultaneous
+AP/Bluetooth traffic are not yet qualified. Wireless projection was verified
+separately in [LIVI integration](LIVI.md).
+
+## Android Auto call audio — 2026-12-01
+
+Wireless projection was active with the Nothing Phone (3a) Pro. On a test call,
+WirePlumber opened both the Begonia speaker and microphone streams at 32 kHz,
+but call audio was silent. A temporary WirePlumber override forced narrowband
+CVSD. Both streams opened at 8 kHz and the call was still silent in both
+directions. The override was removed and the Hands-Free service advertisement
+was verified again.
+
+The Bluetooth core's HCI device counters showed no SCO packets received on
+either test. During the CVSD test the host submitted 5,796 outgoing SCO
+packets to the HCI driver. This counter measures host submissions and cannot
+establish delivery to the source phone. The results put the missing downlink
+below PipeWire's playback routing and rule out a failure specific to the
+negotiated 32 kHz codec.
+
+Linux 6.16.4 uses the legacy accept command for incoming SCO sockets. An
+in-memory transport driver trial sent Enhanced Accept Synchronous Connection
+Request with both directions set to HCI. The controller returned success and
+reported an eSCO link in transparent mode, but the host still received zero
+SCO packets. The installed transport driver was restored and wireless
+projection reconnected.
+
+The Begonia driver now bridges transparent eSCO packets through the MediaTek
+BTCVSD shared SRAM and its dedicated interrupt. It supplies incoming packets
+to the Bluetooth core and queues outgoing packets from PipeWire for the
+controller. The interrupt is enabled for the lifetime of the voice connection.
+The register and interrupt layout comes from Xiaomi's
+[stock MT6785 device tree](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/begonia-r-oss/arch/arm64/boot/dts/mediatek/mt6785.dts#L2885-L2894).
+
+With that driver loaded, the kernel logged 180-byte bursts from the SRAM during
+multiple call connections, and the tester confirmed hearing and being heard
+through Android Auto. Narrowband CVSD still uses the existing HCI route. The
+successful retest establishes transparent eSCO on the tested phone.
 
 ## Artifacts and recovery
 

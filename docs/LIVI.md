@@ -69,7 +69,8 @@ the native `hfp_hf` role and waits for its advertisement before launching LIVI.
 It also stages LIVI's own base role file, avoiding LIVI restarting WirePlumber
 mid-startup. The UI can still start if the controller is unavailable.
 PipeWire owns HFP/SCO in this configuration; LIVI logs that the profile/socket is
-already owned. Projection was tested with this arrangement; calls remain untested.
+already owned. Projection and two-way call audio were verified with the Begonia
+driver's MediaTek eSCO voice path. See [Bluetooth call results](BLUETOOTH.md#android-auto-call-audio--2026-12-01).
 
 No shell autologin is added. The tty1 getty is masked so the boot screen belongs
 to LIVI, and the kiosk restarts after a failure. Quitting LIVI leaves tty1 without

@@ -30,6 +30,8 @@ for name in begonia-connectivity.patch begonia-wifi-irq-logging.patch \
 done
 install -m644 "$script_dir/kernel-overlay/drivers/misc/mediatek/connectivity/common/hci_stp.c" \
     drivers/misc/mediatek/connectivity/common/hci_stp.c
+install -m644 "$script_dir/kernel-overlay/drivers/misc/mediatek/connectivity/common/hci_stp_sco.h" \
+    drivers/misc/mediatek/connectivity/common/hci_stp_sco.h
 install -m644 "$script_dir/kernel-overlay/drivers/misc/mediatek/connectivity/common/gps_stp.c" \
     drivers/misc/mediatek/connectivity/common/gps_stp.c
 install -m644 "$script_dir/kernel-overlay/arch/arm64/boot/dts/mediatek/mt6785-begonia-gps.dtsi" \

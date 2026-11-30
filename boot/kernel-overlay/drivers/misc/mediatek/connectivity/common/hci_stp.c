@@ -10,6 +10,7 @@
 #include "wmt_exp.h"
 #include "stp_exp.h"
 #include "../../../../bluetooth/h4_recv.h"
+#include "hci_stp_sco.h"
 
 struct stp_hci {
 	struct hci_dev *hdev;
@@ -20,6 +21,7 @@ struct stp_hci {
 	struct delayed_work tx_work;
 	struct sk_buff_head txq;
 	struct sk_buff *rx_skb;
+	struct stp_sco sco;
 	bool running;
 	bool fault;
 	unsigned int retries;
@@ -31,10 +33,37 @@ static char *bdaddr;
 module_param(bdaddr, charp, 0400);
 MODULE_PARM_DESC(bdaddr, "Persistent per-device Bluetooth address");
 
+static int stp_hci_event(struct hci_dev *hdev, struct sk_buff *skb)
+{
+	struct stp_hci *bt = hci_get_drvdata(hdev);
+	const struct hci_event_hdr *header = hci_event_hdr(skb);
+	const void *params = skb->data + HCI_EVENT_HDR_SIZE;
+	int new_handle = -1;
+	int ret;
+
+	if (header->evt == HCI_EV_SYNC_CONN_COMPLETE &&
+	    header->plen >= sizeof(struct hci_ev_sync_conn_complete)) {
+		const struct hci_ev_sync_conn_complete *event = params;
+
+		if (event->status == 0 && event->link_type == ESCO_LINK && event->air_mode == 3)
+			new_handle = le16_to_cpu(event->handle);
+	} else if (header->evt == HCI_EV_DISCONN_COMPLETE &&
+		   header->plen >= sizeof(struct hci_ev_disconn_complete)) {
+		const struct hci_ev_disconn_complete *event = params;
+
+		if (event->status == 0 && le16_to_cpu(event->handle) == bt->sco.handle)
+			stp_sco_stop(&bt->sco);
+	}
+	ret = hci_recv_frame(hdev, skb);
+	if (ret == 0 && new_handle >= 0)
+		stp_sco_start(&bt->sco, new_handle);
+	return ret;
+}
+
 static const struct h4_recv_pkt stp_recv_pkts[] = {
 	{ H4_RECV_ACL, .recv = hci_recv_frame },
 	{ H4_RECV_SCO, .recv = hci_recv_frame },
-	{ H4_RECV_EVENT, .recv = hci_recv_frame },
+	{ H4_RECV_EVENT, .recv = stp_hci_event },
 };
 
 static void stp_hci_error(struct work_struct *work)
@@ -201,6 +230,7 @@ static int stp_hci_close(struct hci_dev *hdev)
 	mtk_wcn_stp_register_tx_event_cb(BT_TASK_INDX, NULL);
 	mtk_wcn_wmt_msgcb_unreg(WMTDRV_TYPE_BT);
 	cancel_work_sync(&bt->rx_work);
+	stp_sco_stop(&bt->sco);
 	cancel_delayed_work_sync(&bt->tx_work);
 	cancel_work_sync(&bt->error_work);
 	skb_queue_purge(&bt->txq);
@@ -234,6 +264,10 @@ static int stp_hci_send(struct hci_dev *hdev, struct sk_buff *skb)
 		break;
 	case HCI_SCODATA_PKT:
 		hdev->stat.sco_tx++;
+		if (stp_sco_send(&bt->sco, skb)) {
+			kfree_skb(skb);
+			return 0;
+		}
 		break;
 	default:
 		return -EILSEQ;
@@ -296,11 +330,15 @@ static int __init stp_hci_init(void)
 	hdev->send = stp_hci_send;
 	hci_set_drvdata(hdev, bt);
 	SET_HCIDEV_DEV(hdev, &bt->parent->dev);
+	ret = stp_sco_init(&bt->sco, hdev);
+	if (ret)
+		pr_warn("begonia-bt: SCO SRAM transport unavailable: %d\n", ret);
 	stp_bt = bt;
 	ret = hci_register_dev(hdev);
 	if (!ret)
 		return 0;
 	stp_bt = NULL;
+	stp_sco_release(&bt->sco);
 	hci_free_dev(hdev);
 free_wq:
 	destroy_workqueue(bt->wq);
@@ -316,6 +354,7 @@ static void __exit stp_hci_exit(void)
 	struct stp_hci *bt = stp_bt;
 
 	hci_unregister_dev(bt->hdev);
+	stp_sco_release(&bt->sco);
 	hci_free_dev(bt->hdev);
 	destroy_workqueue(bt->wq);
 	put_device(&bt->parent->dev);
